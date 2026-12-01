@@ -6,41 +6,27 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel
 from typing import List
-import os, time, numpy as np
+import os, time, pickle, numpy as np
 from openai import OpenAI
 from dotenv import load_dotenv
+import faiss
 
-# =====================
-# تنظیمات / Settings
-# =====================
 load_dotenv()
 
 AVALAI_API_KEY = os.getenv("AVALAI_API_KEY")
 if not AVALAI_API_KEY:
     raise ValueError("AVALAI_API_KEY in .env file not found!")
 
-# دامنه داخلی AvalAI (پایدارتر از ایران)
 AVALAI_BASE_URL = os.getenv("AVALAI_BASE_URL", "https://api.avalapis.ir/v1")
 
 INDEX_PATH = os.getenv("INDEX_PATH", "projects.index")
 METADATA_PATH = os.getenv("METADATA_PATH", "projects_metadata.pkl")
 
-# --- تنظیمات fallback مدل محلی (Ollama) ---
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct-q4_K_M")
-OLLAMA_ENABLED = os.getenv("OLLAMA_ENABLED", "true").lower() == "true"
+EMBEDDING_MODEL = "text-embedding-ada-002"
 
 app = FastAPI(title="Kerman Investment Advisor")
 
-# =====================
-# بارگذاری مدل‌ها
-# =====================
-print("Loading embedding model...")
-from sentence_transformers import SentenceTransformer
-embedder = SentenceTransformer('paraphrase-multilingual-mpnet-base-v2')
-
 print("Loading FAISS index...")
-import faiss
 index = faiss.read_index(INDEX_PATH)
 
 with open(METADATA_PATH, 'rb') as f:
@@ -50,21 +36,11 @@ projects = meta['projects']
 project_texts = meta['texts']
 print(f"Loaded {len(projects)} projects ✓")
 
-# اتصال به AvalAI
 client = OpenAI(
     base_url=AVALAI_BASE_URL,
     api_key=AVALAI_API_KEY,
 )
 
-# کلاینت مدل محلی (Ollama)
-ollama_client = OpenAI(
-    base_url=OLLAMA_BASE_URL,
-    api_key="ollama-local",
-) if OLLAMA_ENABLED else None
-
-# =====================
-# System Prompt دوزبانه
-# =====================
 SYSTEM_PROMPT = """You are «Kerman Investment Advisor» / «مشاور هوشمند سرمایه‌گذاری کرمان».
 
 LANGUAGE RULE (VERY IMPORTANT):
@@ -89,13 +65,18 @@ RESPONSE RULES:
 - Keep responses concise but informative
 - Ask follow-up questions when needed"""
 
-# =====================
-# توابع اصلی
-# =====================
+def get_embedding(text: str) -> np.ndarray:
+    response = client.embeddings.create(
+        model=EMBEDDING_MODEL,
+        input=text
+    )
+    return np.array(response.data[0].embedding, dtype=np.float32)
+
 def search_projects(query: str, top_k: int = 4):
-    query_vec = embedder.encode(
-        [query], normalize_embeddings=True
-    ).astype(np.float32)
+    query_vec = get_embedding(query)
+    query_vec = query_vec.reshape(1, -1)
+    faiss.normalize_L2(query_vec)
+    
     scores, indices = index.search(query_vec, top_k)
     results = []
     for score, idx in zip(scores[0], indices[0]):
@@ -126,13 +107,9 @@ def chat_rag(user_message: str, history: list) -> str:
         messages.append(msg)
     messages.append({"role": "user", "content": augmented})
 
-    # مدل‌های قوی به ترتیب اولویت (قوی‌ترین اول)
-    # اگر مدل خاصی روی AvalAI خطا داد، به بعدی می‌رود
     models = [
-        "gpt-4o",              # قوی و سریع
-        "gpt-4o-mini",         # نسخه سبک‌تر
-        # اگر مدل‌های قوی‌تر مثل Claude یا Gemini Pro داشتی، اینجا اضافه کن
-        # مثال: "claude-3-5-sonnet-20241022", "gemini-1.5-pro"
+        "gpt-6.2-astra",
+        "mistral-small-3.1-24b-instruct",
     ]
 
     for model_name in models:
@@ -143,7 +120,7 @@ def chat_rag(user_message: str, history: list) -> str:
                 messages=messages,
                 max_tokens=1024,
                 temperature=0.3,
-                timeout=25,
+                timeout=30,
             )
             print(f"✅ Success with model: {model_name}")
             return response.choices[0].message.content
@@ -151,29 +128,8 @@ def chat_rag(user_message: str, history: list) -> str:
             print(f"❌ Model {model_name} failed: {type(e).__name__} - {str(e)[:120]}")
             continue
 
-    # Fallback به مدل محلی
-    if ollama_client is not None:
-        try:
-            print(f"🖥️  Falling back to local model: {OLLAMA_MODEL}")
-            t0 = time.time()
-            response = ollama_client.chat.completions.create(
-                model=OLLAMA_MODEL,
-                messages=messages,
-                max_tokens=1024,
-                temperature=0.3,
-                timeout=90,
-            )
-            elapsed = time.time() - t0
-            print(f"✅ Local fallback succeeded in {elapsed:.1f}s")
-            return response.choices[0].message.content
-        except Exception as e:
-            print(f"❌ Local fallback failed: {type(e).__name__} - {str(e)[:200]}")
-
     return "متأسفانه در حال حاضر سیستم با محدودیت مواجه شده. لطفاً چند دقیقه دیگر دوباره امتحان کنید."
 
-# =====================
-# API Routes
-# =====================
 class ChatRequest(BaseModel):
     message: str
     history: List[dict] = []
@@ -200,7 +156,6 @@ async def health():
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
-    # اگر فایل با اسم Index.html است، این خط را تغییر بده
     return FileResponse("index.html")
 
 if __name__ == "__main__":
