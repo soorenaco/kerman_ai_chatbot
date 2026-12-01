@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>مشاور سرمایه‌گذاری کرمان | Kerman Investment Advisor</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.6.0/css/all.min.css">
+    <style>
+        body {
+            font-family: 'Tahoma', 'Vazirmatn', system-ui, sans-serif;
+        }
+
+        .chat-container {
+            max-width: 1100px;
+            margin: 0 auto;
+        }
+
+        .message-bubble {
+            max-width: 85%;
+            padding: 14px 18px;
+            border-radius: 20px;
+            position: relative;
+        }
+
+        .user-bubble {
+            background: linear-gradient(135deg, #2563eb, #1e40af);
+            color: white;
+            border-bottom-right-radius: 4px;
+        }
+
+        .bot-bubble {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-bottom-left-radius: 4px;
+        }
+
+        .typing {
+            display: flex;
+            gap: 5px;
+        }
+
+        .typing span {
+            height: 6px;
+            width: 6px;
+            background: #64748b;
+            border-radius: 50%;
+            animation: typing 1.2s infinite ease-in-out;
+        }
+
+        .typing span:nth-child(2) {
+            animation-delay: 0.2s;
+        }
+
+        .typing span:nth-child(3) {
+            animation-delay: 0.4s;
+        }
+
+        @keyframes typing {
+
+            0%,
+            100% {
+                transform: translateY(0);
+            }
+
+            50% {
+                transform: translateY(-5px);
+            }
+        }
+    </style>
+</head>
+
+<body class="bg-gradient-to-br from-slate-50 to-blue-50 min-h-screen">
+    <div class="chat-container h-screen flex flex-col">
+        <!-- Header -->
+        <div class="bg-white border-b shadow-sm px-6 py-5 flex items-center justify-between">
+            <div class="flex items-center gap-4">
+                <div
+                    class="w-12 h-12 bg-gradient-to-br from-blue-600 to-emerald-600 rounded-2xl flex items-center justify-center text-white text-3xl">
+                    💼
+                </div>
+                <div>
+                    <h1 class="text-2xl font-bold text-gray-900">مشاور هوشمند سرمایه‌گذاری کرمان</h1>
+                    <p class="text-sm text-emerald-600 font-medium">Kerman Investment Advisor • هوش مصنوعی</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-4">
+                <button onclick="clearChat()"
+                    class="flex items-center gap-2 px-5 py-2.5 text-gray-600 hover:text-red-600 hover:bg-red-50 rounded-xl transition">
+                    <i class="fas fa-trash"></i>
+                    <span class="text-sm font-medium">پاک کردن چت</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Chat Area -->
+        <div id="chat" class="flex-1 overflow-y-auto p-6 space-y-6 bg-white/70 backdrop-blur-sm"></div>
+
+        <!-- Input Area -->
+        <div class="bg-white border-t p-6">
+            <div class="max-w-4xl mx-auto">
+                <div class="flex gap-3">
+                    <input id="message" type="text"
+                        class="flex-1 border border-gray-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-200 rounded-3xl px-6 py-4 text-lg outline-none transition"
+                        placeholder="بودجه، حوزه و منطقه مورد نظرتون رو بگید... (مثلاً: ۱۰ میلیارد، کشاورزی، شمال کرمان)"
+                        onkeypress="if(event.key === 'Enter') sendMessage()">
+                    <button onclick="sendMessage()"
+                        class="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white px-10 py-4 rounded-3xl font-semibold text-lg flex items-center gap-3 transition shadow-lg">
+                        <span>ارسال</span>
+                        <i class="fas fa-paper-plane"></i>
+                    </button>
+                </div>
+                <p class="text-center text-xs text-gray-500 mt-4">
+                    پروژه‌های واقعی استان کرمان • پاسخ‌دهی هوشمند با RAG
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let history = [];
+
+        function addMessage(text, sender) {
+            const chat = document.getElementById('chat');
+            const isUser = sender === 'user';
+
+            const div = document.createElement('div');
+            div.className = `flex ${isUser ? 'justify-end' : 'justify-start'}`;
+            div.innerHTML = `
+                <div class="message-bubble ${isUser ? 'user-bubble' : 'bot-bubble'}">
+                    ${text}
+                </div>
+            `;
+            chat.appendChild(div);
+            chat.scrollTop = chat.scrollHeight;
+            return div;
+        }
+
+        function showTyping() {
+            const chat = document.getElementById('chat');
+            const id = 'typing-' + Date.now();
+
+            const div = document.createElement('div');
+            div.id = id;
+            div.className = 'flex justify-start';
+            div.innerHTML = `
+                <div class="bot-bubble message-bubble">
+                    <div class="typing">
+                        <span></span><span></span><span></span>
+                    </div>
+                </div>
+            `;
+            chat.appendChild(div);
+            chat.scrollTop = chat.scrollHeight;
+            return id;
+        }
+
+        async function sendMessage() {
+            const input = document.getElementById('message');
+            const msg = input.value.trim();
+            if (!msg) return;
+
+            addMessage(msg, 'user');
+            input.value = '';
+
+            const typingId = showTyping();
+
+            try {
+                const res = await fetch('http://127.0.0.1:8000/chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        message: msg,
+                        history: history
+                    })
+                });
+
+                const data = await res.json();
+
+                // حذف انیمیشن تایپ
+                document.getElementById(typingId).remove();
+
+                addMessage(data.reply, 'bot');
+
+                // ذخیره تاریخچه
+                history.push({ role: "user", content: msg });
+                history.push({ role: "assistant", content: data.reply });
+
+                if (history.length > 20) history = history.slice(-20);
+
+            } catch (e) {
+                document.getElementById(typingId).remove();
+                addMessage('❌ خطا در اتصال به سرور. لطفاً مطمئن شوید سرور در حال اجراست.', 'bot');
+            }
+        }
+
+        function clearChat() {
+            if (confirm('آیا از پاک کردن کامل چت مطمئن هستید؟')) {
+                document.getElementById('chat').innerHTML = '';
+                history = [];
+                addMessage('سلام! 👋<br><br>من مشاور هوشمند سرمایه‌گذاری استان کرمان هستم.<br>چطور می‌تونم کمکتون کنم؟', 'bot');
+            }
+        }
+
+        // پیام خوش‌آمدگویی اولیه
+        window.onload = () => {
+            setTimeout(() => {
+                addMessage('سلام! 👋<br><br>من مشاور هوشمند سرمایه‌گذاری کرمان هستم.<br><br>برای شروع، بودجه تقریبی، حوزه مورد علاقه (کشاورزی، معدن، صنعت، گردشگری و ...) و منطقه دلخواهتون رو بگید تا بهترین پروژه‌ها رو براتون پیدا کنم.', 'bot');
+            }, 400);
+        };
+    </script>
+</body>
+
+</html>

@@ -2,23 +2,39 @@
 سامانه پیشنهادگر سرمایه‌گذاری کرمان
 Kerman Investment Advisory Chatbot
 """
-
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel
 from typing import List
-import json, pickle, os, numpy as np
+import json, pickle, os, time, numpy as np
 from openai import OpenAI
+from dotenv import load_dotenv   # ← اضافه کن
 
 # =====================
 # تنظیمات / Settings
 # =====================
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "YOUR_OPENROUTER_API_KEY")
+load_dotenv()   # بارگذاری فایل .env
+
+AVALAI_API_KEY = os.getenv("AVALAI_API_KEY")
+
+if not AVALAI_API_KEY:
+    raise ValueError("AVALAI_API_KEY in .env file not found! لطفاً فایل .env را چک کنید.")
+
+# api.avalapis.ir فقط از داخل ایران در دسترسه ولی پایدارتره (بدون نیاز به مسیر خارجی)
+# اگه سرورت به هر دلیلی دسترسی مستقیم داخلی نداشت، می‌تونی با AVALAI_BASE_URL این مقدار رو
+# به https://api.avalai.ir/v1 تغییر بدی
+AVALAI_BASE_URL = os.getenv("AVALAI_BASE_URL", "https://api.avalapis.ir/v1")
+
 INDEX_PATH = os.getenv("INDEX_PATH", "projects.index")
 METADATA_PATH = os.getenv("METADATA_PATH", "projects_metadata.pkl")
 
-app = FastAPI(title="Kerman Investment Advisor")
+# --- تنظیمات fallback مدل محلی (Ollama) ---
+# اگر همه‌ی مدل‌های Groq قطع/محدود بودن، به این مدل محلی سوییچ می‌کنیم.
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct-q4_K_M")
+OLLAMA_ENABLED = os.getenv("OLLAMA_ENABLED", "true").lower() == "true"
 
+app = FastAPI(title="Kerman Investment Advisor")
 # =====================
 # بارگذاری مدل‌ها
 # =====================
@@ -37,11 +53,18 @@ projects = meta['projects']
 project_texts = meta['texts']
 print(f"Loaded {len(projects)} projects ✓")
 
-# OpenRouter client — از ایران کار می‌کنه
+# اتصال به AvalAI (پروکسی ریالی/داخلی به مدل‌های OpenAI و غیره)
 client = OpenAI(
-    base_url="https://openrouter.ai/api/v1",
-    api_key=OPENROUTER_API_KEY,
+    base_url=AVALAI_BASE_URL,
+    api_key=AVALAI_API_KEY,
 )
+
+# کلاینت دوم برای مدل محلی روی خود سرور (از طریق Ollama)
+# api_key واقعی چک نمی‌شه، Ollama فقط رشته‌ای می‌خواد که خالی نباشه
+ollama_client = OpenAI(
+    base_url=OLLAMA_BASE_URL,
+    api_key="ollama-local",
+) if OLLAMA_ENABLED else None
 
 # =====================
 # System Prompt دوزبانه
@@ -110,15 +133,52 @@ def chat_rag(user_message: str, history: list) -> str:
         messages.append(msg)
     messages.append({"role": "user", "content": augmented})
 
-    response = client.chat.completions.create(
-        model="meta-llama/llama-3.3-70b-instruct:free",  # مدل رایگان OpenRouter
-        messages=messages,
-        max_tokens=1024,
-        temperature=0.3,
-    )
-    return response.choices[0].message.content
+    # لیست مدل‌ها به ترتیب اولویت (اول قوی‌ترین) — همه روی AvalAI
+    models = [
+        "gpt-4o-mini",
+        "gpt-4o",
+    ]
 
+    for model_name in models:
+        try:
+            print(f"🔄 Trying model: {model_name}")
 
+            response = client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                max_tokens=512,
+                temperature=0.35,
+                timeout=15,  # اگر AvalAI قطع/کند باشه زود fallback کن، منتظر نمون
+            )
+            print(f"✅ Success with model: {model_name}")
+            return response.choices[0].message.content
+
+        except Exception as e:
+            print(f"❌ Model {model_name} failed: {type(e).__name__} - {str(e)[:100]}")
+            continue  # برو سراغ مدل بعدی
+
+    # --- AvalAI کلاً در دسترس نبود → fallback به مدل محلی روی خود سرور ---
+    if ollama_client is not None:
+        try:
+            print(f"🖥️  AvalAI unavailable, falling back to local model: {OLLAMA_MODEL}")
+            t0 = time.time()
+            response = ollama_client.chat.completions.create(
+                model=OLLAMA_MODEL,
+                messages=messages,
+                max_tokens=1024,
+                temperature=0.35,
+                timeout=90,  # مدل محلی روی CPU کندتره، تایم‌اوت بیشتر لازم داره
+            )
+            elapsed = time.time() - t0
+            print(f"✅ Local fallback succeeded in {elapsed:.1f}s")
+            reply = response.choices[0].message.content
+            # علامت کوچیک که کاربر/دولوپر بدونه از مدل محلی جواب گرفته (اختیاری، می‌تونی حذفش کنی)
+            return reply
+        except Exception as e:
+            print(f"❌ Local fallback failed too: {type(e).__name__} - {str(e)[:200]}")
+
+    # اگر هیچ مدلی (نه Groq نه محلی) کار نکرد
+    return "متأسفانه در حال حاضر سیستم با محدودیت مواجه شده. لطفاً چند دقیقه صبر کنید و دوباره امتحان کنید."
 # =====================
 # API Routes
 # =====================
@@ -140,12 +200,15 @@ async def chat(req: ChatRequest):
         return ChatResponse(reply=reply, retrieved_count=len(retrieved))
     except Exception as e:
         import traceback
-        print("=== ERROR ===")
+        print("=== FULL ERROR ===")
         print(traceback.format_exc())
-        print("=============")
+        print("=== ERROR DETAILS ===")
+        print(f"Error type: {type(e).__name__}")
+        print(f"Error message: {str(e)}")
+        print("====================")
         raise HTTPException(status_code=500, detail=str(e))
-
-
+    
+    
 @app.get("/health")
 async def health():
     return {"status": "ok", "projects": len(projects)}
